@@ -311,23 +311,24 @@ class PkgCache(object):
 
     def _get_manually_installed_debs(self):
         """
-        Generate list of manually installed Debian package.
-        Requires a package list provided by the installer.
-            Currently knows only Ubiquity's /var/log/installer/initial-status.gz
+        Generate list of manually installed Debian packages.
+        When available, uses a package list provided by the installer
+            (currently only Ubiquity's /var/log/installer/initial-status.gz)
+        to leave out the packages it installed.  If that list is missing or
+        cannot be read, manually installed Debian packages are returned, since
+        there is then no way to tell installer packages from later ones.
         """
         installer_log = "/var/log/installer/initial-status.gz"
-        if not os.path.isfile(installer_log):
-            return None
-        import gzip
-        try:
-            installer_log = gzip.open(installer_log, "r").read().decode('utf-8').splitlines()
-        except Exception as e:
-            # There are a number of different exceptions here, but there's only one response
-            warn("Could not get initial installed packages list (check /var/log/installer/initial-status.gz): %s" % str(e))
-            return None
-        initial_status = [x[9:] for x in installer_log if x.startswith("Package: ")]
-        if not initial_status:
-            return None
+        initial_status = []
+        if os.path.isfile(installer_log):
+            import gzip
+            try:
+                lines = gzip.open(installer_log, "r").read().decode('utf-8').splitlines()
+            except Exception as e:
+                # There are a number of different exceptions here, but there's only one response
+                warn("Could not get initial installed packages list (check /var/log/installer/initial-status.gz): %s" % str(e))
+            else:
+                initial_status = [x[9:] for x in lines if x.startswith("Package: ")]
         from . import _apt
         pkgcache = [x[4:] for x in self.get_subset_of_type("a")]
         current_status = ["apt:%s" % pkg for pkg in _apt.get_apt_cache() if
@@ -339,10 +340,16 @@ class PkgCache(object):
 
     def get_manually_installed_packages(self):
         """ Get list of all manually installed packages (apt and flatpak) """
-        installed_packages = None
-        installed_packages_apt = self._get_manually_installed_debs()
-        if installed_packages_apt:
-            installed_packages = installed_packages_apt
-            installed_packages += [x for x in self.get_subset_of_type("f")]
+        installed_packages = self._get_manually_installed_debs()
+        if installed_packages is None:
+            installed_packages = []
+        flatpaks = self.get_subset_of_type("f")
+        if flatpaks:
+            try:
+                refs = _flatpak.get_fp_sys().list_installed_refs(None)
+                installed = {_flatpak.make_pkg_hash(ref) for ref in refs}
+                installed_packages.extend(key for key in flatpaks if key in installed)
+            except GLib.Error as error:
+                warn("Could not list installed Flatpaks: %s" % error)
         return installed_packages
 
